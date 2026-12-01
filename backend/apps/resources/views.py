@@ -27,7 +27,11 @@ class ResourceViewSet(viewsets.ModelViewSet):
         return Resource.objects.all()
 
     def perform_create(self, serializer):
-        serializer.save(uploaded_by=self.request.user)
+        uploaded_file = self.request.FILES.get('file')
+        save_kwargs = {'uploaded_by': self.request.user}
+        if uploaded_file and not serializer.validated_data.get('file_size'):
+            save_kwargs['file_size'] = uploaded_file.size
+        serializer.save(**save_kwargs)
 
     @action(detail=True, methods=['post'])
     def download(self, request, pk=None):

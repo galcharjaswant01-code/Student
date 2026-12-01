@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { 
   createUserWithEmailAndPassword, 
   signInWithEmailAndPassword, 
@@ -10,7 +10,6 @@ import {
   sendPasswordResetEmail
 } from 'firebase/auth';
 import { auth } from '../firebase';
-import axios from 'axios';
 import { getApiBaseUrl } from '../services/config';
 
 const AuthContext = createContext();
@@ -19,9 +18,18 @@ export function useAuth() {
   return useContext(AuthContext);
 }
 
+const GUEST_USER = {
+  uid: 'guest-visitor',
+  email: 'guest@studenthub.edu',
+  displayName: 'Guest Visitor',
+  isGuest: true,
+  emailVerified: false
+};
+
 export function AuthProvider({ children }) {
-  const [currentUser, setCurrentUser] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const isGuestStored = typeof window !== 'undefined' && localStorage.getItem('is_guest_mode') === 'true';
+  const [currentUser, setCurrentUser] = useState(() => (isGuestStored ? GUEST_USER : null));
+  const [loading, setLoading] = useState(() => !isGuestStored);
 
   function signup(email, password) {
     return createUserWithEmailAndPassword(auth, email, password);
@@ -60,22 +68,18 @@ export function AuthProvider({ children }) {
     return signInWithRedirect(auth, provider);
   }
 
-
-
   function resetPassword(email) {
     return sendPasswordResetEmail(auth, email);
   }
 
   function loginAsGuest() {
     const guestUser = {
+      ...GUEST_USER,
       uid: 'guest-visitor-' + Date.now(),
-      email: 'guest@studenthub.edu',
-      displayName: 'Guest Visitor',
-      isGuest: true,
-      emailVerified: false
     };
     localStorage.setItem('is_guest_mode', 'true');
     setCurrentUser(guestUser);
+    setLoading(false);
     return guestUser;
   }
 
@@ -90,62 +94,83 @@ export function AuthProvider({ children }) {
     };
     localStorage.setItem('access_token', 'demo-access-token');
     setCurrentUser(demoUser);
+    setLoading(false);
     return demoUser;
   }
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let active = true;
+    // Never leave the app blocked if Firebase auth initialization is slow
+    const fallbackTimer = setTimeout(() => {
+      if (active) setLoading(false);
+    }, 1500);
+
+    const syncWithDjangoBackend = async (user) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      try {
+        const idToken = await user.getIdToken();
+        const apiBaseUrl = getApiBaseUrl();
+        const response = await fetch(`${apiBaseUrl}/api/v1/auth/firebase-login/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: idToken }),
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (data?.tokens) {
+          localStorage.setItem('access_token', data.tokens.access);
+          localStorage.setItem('refresh_token', data.tokens.refresh);
+          if (active) {
+            setCurrentUser({ ...user, isGuest: false, djangoData: data.user });
+          }
+        }
+      } catch {
+        // Non-blocking: backend sync failure or cold-start timeout shouldn't block UI
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      clearTimeout(fallbackTimer);
+      if (!active) return;
+
       if (user) {
         localStorage.removeItem('is_guest_mode');
-        try {
-          const idToken = await user.getIdToken();
-          const apiBaseUrl = getApiBaseUrl();
-          const response = await axios.post(`${apiBaseUrl}/api/v1/auth/firebase-login/`, {
-            token: idToken
-          });
-
-          if (response.data.tokens) {
-            localStorage.setItem('access_token', response.data.tokens.access);
-            localStorage.setItem('refresh_token', response.data.tokens.refresh);
-            setCurrentUser({ ...user, isGuest: false, djangoData: response.data.user });
-          } else {
-            setCurrentUser({ ...user, isGuest: false });
-          }
-        } catch (error) {
-          console.error("Failed to sync with Django backend:", error);
-          setCurrentUser({ ...user, isGuest: false });
-        }
+        setCurrentUser({ ...user, isGuest: false });
+        setLoading(false);
+        syncWithDjangoBackend(user);
       } else {
-        const isGuestMode = localStorage.getItem('is_guest_mode');
-        if (isGuestMode === 'true') {
-          setCurrentUser({
-            uid: 'guest-visitor',
-            email: 'guest@studenthub.edu',
-            displayName: 'Guest Visitor',
-            isGuest: true,
-            emailVerified: false
-          });
+        const isGuestMode = localStorage.getItem('is_guest_mode') === 'true';
+        if (isGuestMode) {
+          setCurrentUser(GUEST_USER);
         } else {
           localStorage.removeItem('access_token');
           localStorage.removeItem('refresh_token');
           setCurrentUser(null);
         }
+        setLoading(false);
       }
-      setLoading(false);
     });
 
-    return unsubscribe;
+    return () => {
+      active = false;
+      clearTimeout(fallbackTimer);
+      unsubscribe();
+    };
   }, []);
 
   const value = {
     currentUser,
+    loading,
     isGuest: !!currentUser?.isGuest,
     login,
     signup,
     logout,
     loginWithGoogle,
     loginWithGoogleRedirect,
-
     loginAsGuest,
     loginAsDemoUser,
     resetPassword
@@ -153,7 +178,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={value}>
-      {!loading && children}
+      {children}
     </AuthContext.Provider>
   );
 }

@@ -2,11 +2,12 @@ import { getApiBaseUrl } from './config';
 
 const API_BASE_URL = `${getApiBaseUrl()}/api/v1`;
 
-const getHeaders = () => {
+const getHeaders = (isFormData = false) => {
   const token = localStorage.getItem('access_token');
-  const headers = {
-    'Content-Type': 'application/json',
-  };
+  const headers = {};
+  if (!isFormData) {
+    headers['Content-Type'] = 'application/json';
+  }
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
@@ -32,10 +33,11 @@ const api = {
 
   post: async (endpoint, payload) => {
     const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+    const isFormData = typeof FormData !== 'undefined' && payload instanceof FormData;
     const response = await fetch(`${API_BASE_URL}${path}`, {
       method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify(payload)
+      headers: getHeaders(isFormData),
+      body: isFormData ? payload : JSON.stringify(payload)
     });
 
     if (!response.ok) {

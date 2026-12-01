@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 
 import { X, Plus, Calendar as CalendarIcon, FileText, BookOpen, User } from 'lucide-react';
-import { db } from '../firebase';
+import { getDb } from '../firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 
@@ -22,6 +22,7 @@ const AddAssignmentModal = ({ isOpen, onClose }) => {
     
     setLoading(true);
     try {
+      const db = await getDb();
       await addDoc(collection(db, 'assignments'), {
         title,
         subject,

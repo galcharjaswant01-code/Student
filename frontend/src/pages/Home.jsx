@@ -59,8 +59,10 @@ const Home = () => {
         <div className="lg:col-span-6 relative min-h-[300px] lg:min-h-full bg-slate-100 dark:bg-slate-900 overflow-hidden flex flex-col justify-between p-6 sm:p-8">
           {/* Realistic Student Photography */}
           <img 
-            src="https://images.unsplash.com/photo-1523240795612-9a054b0db644?q=80&w=1600&auto=format&fit=crop" 
+            src="https://images.unsplash.com/photo-1523240795612-9a054b0db644?q=75&w=900&auto=format&fit=crop" 
             alt="University students studying together"
+            decoding="async"
+            fetchPriority="high"
             className="absolute inset-0 w-full h-full object-cover"
           />
           
