@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
@@ -7,15 +7,9 @@ import Table from '../components/ui/Table';
 import Modal from '../components/ui/Modal';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { FileText, Video, Download, Search, Star, Eye, Upload, X, FileCheck } from 'lucide-react';
+import { FileText, Video, Download, Search, Star, Eye, Upload, X, FileCheck, Trash2 } from 'lucide-react';
 
-const initialResources = [
-  { id: 1, title: 'Calculus III Chapter 4 Notes', type: 'PDF Notes', course: 'Math 301', size: '2.4 MB', date: 'Aug 05, 2026', author: 'Dr. Sarah Jenkins', desc: 'Complete lecture summary including partial derivatives and multivariable integration formulas.', isFavorite: true },
-  { id: 2, title: 'Data Structures Trees & Graphs Video', type: 'Video Lectures', course: 'CS 202', size: '145 MB', date: 'Aug 03, 2026', author: 'Prof. Michael Robert', desc: 'Detailed 45-minute recording on AVL tree rotation and graph traversal algorithms.', isFavorite: false },
-  { id: 3, title: 'AI Neural Networks Cheat Sheet', type: 'Lab Guides', course: 'AI 401', size: '1.2 MB', date: 'Jul 28, 2026', author: 'Dr. Robert Chen', desc: 'Handy reference sheet covering backpropagation, activation functions, and loss metrics.', isFavorite: true },
-  { id: 4, title: 'Database SQL Querying & Indexing Guide', type: 'PDF Notes', course: 'CS 305', size: '3.1 MB', date: 'Jul 25, 2026', author: 'Prof. Amanda Miller', desc: 'Comprehensive tutorial on B-Tree indexing, JOIN optimizations, and SQL transactions.', isFavorite: false },
-  { id: 5, title: 'Physics II Mid-Term Past Paper 2025', type: 'Past Papers', course: 'PHY 202L', size: '4.5 MB', date: 'Jul 20, 2026', author: 'Academic Dept', desc: 'Previous year examination paper with verified answer keys and scoring rubric.', isFavorite: false },
-];
+const MAX_LOCAL_PERSIST_BYTES = 2 * 1024 * 1024; // 2 MB for localStorage DataURL persistence
 
 const formatFileSize = (bytes) => {
   if (!bytes || Number.isNaN(bytes)) return '0 KB';
@@ -60,13 +54,59 @@ const mapBackendTypeToCategory = (resourceType) => {
   }
 };
 
-const Resources = () => {
-  const { currentUser, isGuest } = useAuth();
-  const [resources, setResources] = useState(initialResources);
+const readFileAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+
+const getStorageKey = (uid) => `studenthub_resources_${uid || 'guest'}`;
+
+const loadStoredResources = (storageKey) => {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveStoredResources = (storageKey, items) => {
+  // Persist local (non-backend) resources; omit ephemeral blob: URLs so reload doesn't break
+  const serializable = items
+    .filter((item) => !item.isBackend)
+    .map((item) => ({
+      ...item,
+      fileUrl: item.fileUrl && item.fileUrl.startsWith('blob:') ? null : item.fileUrl,
+    }));
+
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(serializable));
+  } catch {
+    // If quota exceeded due to large data URL, fall back to storing metadata without data URLs
+    try {
+      const metadataOnly = serializable.map((item) => ({
+        ...item,
+        fileUrl: item.fileUrl && item.fileUrl.startsWith('data:') ? null : item.fileUrl,
+      }));
+      localStorage.setItem(storageKey, JSON.stringify(metadataOnly));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+};
+
+const ResourcesContent = ({ currentUser, isGuest, storageKey }) => {
+  const [resources, setResources] = useState(() => loadStoredResources(storageKey));
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [selectedDoc, setSelectedDoc] = useState(null);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   // New upload state
   const [newTitle, setNewTitle] = useState('');
@@ -81,6 +121,14 @@ const Resources = () => {
   const fileInputRef = useRef(null);
   const objectUrlsRef = useRef([]);
 
+  const updateLocalStorage = useCallback(
+    (nextResources) => {
+      saveStoredResources(storageKey, nextResources);
+    },
+    [storageKey]
+  );
+
+  // Sync from backend when authenticated with Django JWT
   useEffect(() => {
     const token = localStorage.getItem('access_token');
     if (!token || token === 'demo-access-token' || isGuest) return;
@@ -90,23 +138,31 @@ const Resources = () => {
       .then(({ data }) => {
         if (cancelled) return;
         const items = Array.isArray(data) ? data : (data?.results || []);
-        if (items.length > 0) {
-          const mapped = items.map((item) => ({
+        const mapped = items.map((item) => {
+          const tags = Array.isArray(item.tags) ? item.tags : [];
+          return {
             id: item.id,
             title: item.title,
-            type: mapBackendTypeToCategory(item.resource_type),
-            course: item.course_code || 'General',
+            type: tags[1] || mapBackendTypeToCategory(item.resource_type),
+            course: item.course_code || tags[0] || 'General',
             size: item.file_size ? formatFileSize(item.file_size) : 'File',
-            date: item.created_at ? new Date(item.created_at).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }) : 'Uploaded',
-            author: item.uploaded_by_name || 'Contributor',
+            date: item.created_at
+              ? new Date(item.created_at).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+              : 'Uploaded',
+            author: item.uploaded_by_name || currentUser?.displayName || 'Student',
             desc: item.description || 'Uploaded study material.',
             isFavorite: !!item.is_bookmarked,
             fileUrl: item.file || item.url || null,
-            fileName: item.file ? item.file.split('/').pop() : item.title,
+            fileName: item.file ? decodeURIComponent(item.file.split('/').pop()) : item.title,
             isBackend: true,
-          }));
-          setResources([...mapped, ...initialResources]);
-        }
+          };
+        });
+
+        setResources((prev) => {
+          const localOnly = prev.filter((r) => !r.isBackend);
+          const backendIds = new Set(mapped.map((m) => m.id));
+          return [...mapped, ...localOnly.filter((l) => !backendIds.has(l.id))];
+        });
       })
       .catch(() => {
         // Keep local resources when backend is unreachable or unauthenticated
@@ -115,7 +171,7 @@ const Resources = () => {
     return () => {
       cancelled = true;
     };
-  }, [isGuest]);
+  }, [isGuest, currentUser]);
 
   useEffect(() => {
     const urls = objectUrlsRef.current;
@@ -170,7 +226,72 @@ const Resources = () => {
   };
 
   const handleToggleFavorite = (id) => {
-    setResources(prev => prev.map(r => r.id === id ? { ...r, isFavorite: !r.isFavorite } : r));
+    setResources((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, isFavorite: !r.isFavorite } : r));
+      updateLocalStorage(next);
+      return next;
+    });
+  };
+
+  const handleDeleteResource = async (item) => {
+    setActionError('');
+    if (item.isBackend) {
+      try {
+        await api.delete(`/resources/${item.id}/`);
+      } catch {
+        setActionError('You can only delete resources you uploaded.');
+        return;
+      }
+    }
+
+    if (item.fileUrl && item.fileUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(item.fileUrl);
+    }
+    if (selectedDoc?.id === item.id) {
+      setSelectedDoc(null);
+    }
+
+    setResources((prev) => {
+      const next = prev.filter((r) => r.id !== item.id);
+      updateLocalStorage(next);
+      return next;
+    });
+  };
+
+  const handleClearAllResources = async () => {
+    setActionError('');
+    const backendItems = resources.filter((r) => r.isBackend);
+    const deletedIds = new Set();
+
+    if (backendItems.length > 0) {
+      await Promise.all(
+        backendItems.map(async (item) => {
+          try {
+            await api.delete(`/resources/${item.id}/`);
+            deletedIds.add(item.id);
+          } catch {
+            // Skip items owned by other users
+          }
+        })
+      );
+    }
+
+    resources.forEach((item) => {
+      if ((!item.isBackend || deletedIds.has(item.id)) && item.fileUrl?.startsWith('blob:')) {
+        URL.revokeObjectURL(item.fileUrl);
+      }
+    });
+
+    setSelectedDoc(null);
+    setResources((prev) => {
+      const remaining = prev.filter((r) => r.isBackend && !deletedIds.has(r.id));
+      updateLocalStorage(remaining);
+      return remaining;
+    });
+
+    if (backendItems.length > deletedIds.size) {
+      setActionError('Removed all your resources. Resources uploaded by other users were kept.');
+    }
   };
 
   const handleDownload = (item) => {
@@ -217,28 +338,42 @@ const Resources = () => {
       return;
     }
 
+    setActionError('');
+    setIsUploading(true);
+
     const resolvedTitle = newTitle.trim() || selectedFile.name.replace(/\.[^/.]+$/, '');
-    const localObjectUrl = URL.createObjectURL(selectedFile);
-    objectUrlsRef.current.push(localObjectUrl);
+    const resolvedCourse = newCourse.trim() || 'CS 101';
+
+    let localFileUrl = null;
+    if (selectedFile.size <= MAX_LOCAL_PERSIST_BYTES) {
+      try {
+        localFileUrl = await readFileAsDataUrl(selectedFile);
+      } catch {
+        localFileUrl = null;
+      }
+    }
+    if (!localFileUrl) {
+      localFileUrl = URL.createObjectURL(selectedFile);
+      objectUrlsRef.current.push(localFileUrl);
+    }
 
     const newRes = {
       id: Date.now(),
       title: resolvedTitle,
       type: newType,
-      course: newCourse.trim() || 'CS 101',
+      course: resolvedCourse,
       size: formatFileSize(selectedFile.size),
-      date: 'Just now',
+      date: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
       author: currentUser?.displayName || currentUser?.email || 'Student Contributor',
       desc: newDesc.trim() || `Uploaded file: ${selectedFile.name}`,
       isFavorite: false,
-      fileUrl: localObjectUrl,
+      fileUrl: localFileUrl,
       fileName: selectedFile.name,
       mimeType: selectedFile.type,
     };
 
     const token = localStorage.getItem('access_token');
     if (token && token !== 'demo-access-token' && !isGuest) {
-      setIsUploading(true);
       try {
         const formData = new FormData();
         formData.append('title', resolvedTitle);
@@ -246,6 +381,7 @@ const Resources = () => {
         formData.append('resource_type', mapCategoryToBackendType(newType));
         formData.append('file', selectedFile);
         formData.append('is_public', 'true');
+        formData.append('tags', JSON.stringify([resolvedCourse, newType]));
         const { data } = await api.post('/resources/', formData);
         if (data?.id) {
           newRes.id = data.id;
@@ -255,18 +391,25 @@ const Resources = () => {
           }
         }
       } catch {
-        // Fall back to local session upload when backend rejects or is unavailable
-      } finally {
-        setIsUploading(false);
+        // Fall back to local persistent storage when backend rejects or is unavailable
       }
     }
 
-    setResources((prev) => [newRes, ...prev]);
+    setIsUploading(false);
+    setResources((prev) => {
+      const next = [newRes, ...prev];
+      updateLocalStorage(next);
+      return next;
+    });
+    setActiveCategory('All');
+    setSearchQuery('');
     handleCloseUpload();
   };
 
-  const filteredResources = resources.filter(item => {
-    const matchesSearch = item.title.toLowerCase().includes(searchQuery.toLowerCase()) || item.course.toLowerCase().includes(searchQuery.toLowerCase());
+  const filteredResources = resources.filter((item) => {
+    const matchesSearch =
+      item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      item.course.toLowerCase().includes(searchQuery.toLowerCase());
     let matchesCategory = true;
     if (activeCategory === 'Favorites') matchesCategory = item.isFavorite;
     else if (activeCategory !== 'All') matchesCategory = item.type === activeCategory;
@@ -321,15 +464,29 @@ const Resources = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">Academic Resource Vault</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Access notes, lecture recordings, lab guides, past exam papers, and study materials.</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Upload and manage your own notes, lecture recordings, lab guides, and study files.</p>
         </div>
         
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          {resources.length > 0 && (
+            <Button variant="secondary" icon={Trash2} onClick={handleClearAllResources}>
+              Remove All
+            </Button>
+          )}
           <Button variant="primary" icon={Upload} onClick={() => setIsUploadOpen(true)}>
             Upload Resource
           </Button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError('')} className="p-0.5 hover:opacity-75">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filter Tabs & Search Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -358,35 +515,74 @@ const Resources = () => {
       {/* Main Table View */}
       <Card title="Course Study Files" subtitle={`Showing ${filteredResources.length} resources`}>
         <Table headers={['Resource Title', 'Category', 'Course Code', 'File Size', 'Upload Date', 'Actions']}>
-          {filteredResources.map((item) => (
-            <tr key={item.id} className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors">
-              <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white flex items-center gap-2.5">
-                <button onClick={() => handleToggleFavorite(item.id)} className="text-slate-400 hover:text-blue-600">
-                  <Star className={`w-4 h-4 ${item.isFavorite ? 'fill-blue-600 text-blue-600' : ''}`} />
-                </button>
-                {item.type === 'Video Lectures' ? (
-                  <Video className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                ) : (
-                  <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                )}
-                <span>{item.title}</span>
-              </td>
-              <td className="px-4 py-3">
-                <Badge variant="blue">{item.type}</Badge>
-              </td>
-              <td className="px-4 py-3 text-slate-600 dark:text-slate-400">{item.course}</td>
-              <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.size}</td>
-              <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.date}</td>
-              <td className="px-4 py-3 flex items-center gap-2">
-                <Button variant="secondary" size="sm" icon={Eye} onClick={() => setSelectedDoc(item)}>
-                  Preview
-                </Button>
-                <Button variant="primary" size="sm" icon={Download} onClick={() => handleDownload(item)}>
-                  Download
-                </Button>
+          {filteredResources.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="px-4 py-10 text-center">
+                <div className="max-w-sm mx-auto space-y-2.5">
+                  <FileText className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {resources.length === 0 ? 'No resources uploaded yet' : 'No matching resources found'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {resources.length === 0
+                      ? 'Add your own study files, PDF notes, lecture videos, or past papers using Upload Resource.'
+                      : 'Try clearing your search or selecting the All tab.'}
+                  </p>
+                  <div className="pt-1">
+                    {resources.length === 0 ? (
+                      <Button variant="primary" size="sm" icon={Upload} onClick={() => setIsUploadOpen(true)}>
+                        Upload Resource
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setActiveCategory('All');
+                          setSearchQuery('');
+                        }}
+                      >
+                        Reset Filters
+                      </Button>
+                    )}
+                  </div>
+                </div>
               </td>
             </tr>
-          ))}
+          ) : (
+            filteredResources.map((item) => (
+              <tr key={item.id} className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors">
+                <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white flex items-center gap-2.5">
+                  <button onClick={() => handleToggleFavorite(item.id)} className="text-slate-400 hover:text-blue-600">
+                    <Star className={`w-4 h-4 ${item.isFavorite ? 'fill-blue-600 text-blue-600' : ''}`} />
+                  </button>
+                  {item.type === 'Video Lectures' ? (
+                    <Video className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  ) : (
+                    <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  )}
+                  <span>{item.title}</span>
+                </td>
+                <td className="px-4 py-3">
+                  <Badge variant="blue">{item.type}</Badge>
+                </td>
+                <td className="px-4 py-3 text-slate-600 dark:text-slate-400">{item.course}</td>
+                <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.size}</td>
+                <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.date}</td>
+                <td className="px-4 py-3 flex items-center gap-2">
+                  <Button variant="secondary" size="sm" icon={Eye} onClick={() => setSelectedDoc(item)}>
+                    Preview
+                  </Button>
+                  <Button variant="primary" size="sm" icon={Download} onClick={() => handleDownload(item)}>
+                    Download
+                  </Button>
+                  <Button variant="secondary" size="sm" icon={Trash2} onClick={() => handleDeleteResource(item)} title="Delete resource">
+                    Delete
+                  </Button>
+                </td>
+              </tr>
+            ))
+          )}
         </Table>
       </Card>
 
@@ -403,9 +599,14 @@ const Resources = () => {
               {selectedDoc.desc}
             </p>
             {renderFilePreview(selectedDoc)}
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" onClick={() => setSelectedDoc(null)}>Close</Button>
-              <Button variant="primary" icon={Download} onClick={() => handleDownload(selectedDoc)}>Download File</Button>
+            <div className="flex justify-between gap-2 pt-2">
+              <Button variant="secondary" icon={Trash2} onClick={() => handleDeleteResource(selectedDoc)}>
+                Delete
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button variant="secondary" onClick={() => setSelectedDoc(null)}>Close</Button>
+                <Button variant="primary" icon={Download} onClick={() => handleDownload(selectedDoc)}>Download File</Button>
+              </div>
             </div>
           </div>
         </Modal>
@@ -537,6 +738,12 @@ const Resources = () => {
 
     </div>
   );
+};
+
+const Resources = () => {
+  const { currentUser, isGuest } = useAuth();
+  const storageKey = getStorageKey(currentUser?.uid);
+  return <ResourcesContent key={storageKey} currentUser={currentUser} isGuest={isGuest} storageKey={storageKey} />;
 };
 
 export default Resources;

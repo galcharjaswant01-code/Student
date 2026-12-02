@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -23,7 +24,7 @@ class ResourceViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.role == 'student':
-            return Resource.objects.filter(is_public=True)
+            return Resource.objects.filter(Q(is_public=True) | Q(uploaded_by=user))
         return Resource.objects.all()
 
     def perform_create(self, serializer):
@@ -32,6 +33,15 @@ class ResourceViewSet(viewsets.ModelViewSet):
         if uploaded_file and not serializer.validated_data.get('file_size'):
             save_kwargs['file_size'] = uploaded_file.size
         serializer.save(**save_kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if request.user.role == 'student' and instance.uploaded_by_id and instance.uploaded_by_id != request.user.id:
+            return Response(
+                {'error': 'You can only delete resources you uploaded.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=['post'])
     def download(self, request, pk=None):

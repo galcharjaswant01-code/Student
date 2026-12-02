@@ -45,6 +45,23 @@ const api = {
     }
     const data = await response.json();
     return { data };
+  },
+
+  delete: async (endpoint) => {
+    const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP error! status: ${response.status}`);
+    }
+    if (response.status === 204) {
+      return { data: null };
+    }
+    const text = await response.text();
+    return { data: text ? JSON.parse(text) : null };
   }
 };
 
