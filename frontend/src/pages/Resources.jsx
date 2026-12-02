@@ -7,7 +7,15 @@ import Table from '../components/ui/Table';
 import Modal from '../components/ui/Modal';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { FileText, Video, Download, Search, Star, Eye, Upload, X, FileCheck, Trash2 } from 'lucide-react';
+import {
+  FREECODECAMP_CE_PLAYLISTS,
+  FREECODECAMP_CHANNEL_URL,
+  PLAYLIST_CATEGORIES,
+} from '../data/freecodecampPlaylists';
+import {
+  FileText, Video, Download, Search, Star, Eye, Upload, X, FileCheck, Trash2,
+  PlayCircle, ExternalLink, Clock,
+} from 'lucide-react';
 
 const MAX_LOCAL_PERSIST_BYTES = 2 * 1024 * 1024; // 2 MB for localStorage DataURL persistence
 
@@ -104,7 +112,9 @@ const ResourcesContent = ({ currentUser, isGuest, storageKey }) => {
   const [resources, setResources] = useState(() => loadStoredResources(storageKey));
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
+  const [activePlaylist, setActivePlaylist] = useState('All Playlists');
   const [selectedDoc, setSelectedDoc] = useState(null);
+  const [selectedVideo, setSelectedVideo] = useState(null);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [actionError, setActionError] = useState('');
 
@@ -416,6 +426,24 @@ const ResourcesContent = ({ currentUser, isGuest, storageKey }) => {
     return matchesSearch && matchesCategory;
   });
 
+  const filteredVideoLectures = FREECODECAMP_CE_PLAYLISTS.filter((lec) => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      lec.title.toLowerCase().includes(q) ||
+      lec.courseCode.toLowerCase().includes(q) ||
+      lec.playlist.toLowerCase().includes(q) ||
+      lec.desc.toLowerCase().includes(q);
+    const matchesPlaylist =
+      activePlaylist === 'All Playlists' || lec.playlist === activePlaylist;
+    return matchesSearch && matchesPlaylist;
+  });
+
+  const showStudyFilesCard =
+    activeCategory !== 'Video Lectures' || filteredResources.length > 0;
+  const showVideoLecturesSection =
+    activeCategory === 'All' || activeCategory === 'Video Lectures';
+
   const renderFilePreview = (doc) => {
     const isPdf = doc.mimeType === 'application/pdf' || /\.pdf$/i.test(doc.fileName || '');
     const isImage = doc.mimeType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/i.test(doc.fileName || '');
@@ -513,78 +541,257 @@ const ResourcesContent = ({ currentUser, isGuest, storageKey }) => {
       </div>
 
       {/* Main Table View */}
-      <Card title="Course Study Files" subtitle={`Showing ${filteredResources.length} resources`}>
-        <Table headers={['Resource Title', 'Category', 'Course Code', 'File Size', 'Upload Date', 'Actions']}>
-          {filteredResources.length === 0 ? (
-            <tr>
-              <td colSpan={6} className="px-4 py-10 text-center">
-                <div className="max-w-sm mx-auto space-y-2.5">
-                  <FileText className="w-8 h-8 text-slate-400 mx-auto" />
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {resources.length === 0 ? 'No resources uploaded yet' : 'No matching resources found'}
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {resources.length === 0
-                      ? 'Add your own study files, PDF notes, lecture videos, or past papers using Upload Resource.'
-                      : 'Try clearing your search or selecting the All tab.'}
-                  </p>
-                  <div className="pt-1">
-                    {resources.length === 0 ? (
-                      <Button variant="primary" size="sm" icon={Upload} onClick={() => setIsUploadOpen(true)}>
-                        Upload Resource
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setActiveCategory('All');
-                          setSearchQuery('');
-                        }}
-                      >
-                        Reset Filters
-                      </Button>
-                    )}
+      {showStudyFilesCard && (
+        <Card title="Course Study Files" subtitle={`Showing ${filteredResources.length} resources`}>
+          <Table headers={['Resource Title', 'Category', 'Course Code', 'File Size', 'Upload Date', 'Actions']}>
+            {filteredResources.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-10 text-center">
+                  <div className="max-w-sm mx-auto space-y-2.5">
+                    <FileText className="w-8 h-8 text-slate-400 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {resources.length === 0 ? 'No resources uploaded yet' : 'No matching resources found'}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {resources.length === 0
+                        ? 'Add your own study files, PDF notes, lecture videos, or past papers using Upload Resource.'
+                        : 'Try clearing your search or selecting the All tab.'}
+                    </p>
+                    <div className="pt-1">
+                      {resources.length === 0 ? (
+                        <Button variant="primary" size="sm" icon={Upload} onClick={() => setIsUploadOpen(true)}>
+                          Upload Resource
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setActiveCategory('All');
+                            setSearchQuery('');
+                          }}
+                        >
+                          Reset Filters
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </td>
-            </tr>
-          ) : (
-            filteredResources.map((item) => (
-              <tr key={item.id} className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors">
-                <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white flex items-center gap-2.5">
-                  <button onClick={() => handleToggleFavorite(item.id)} className="text-slate-400 hover:text-blue-600">
-                    <Star className={`w-4 h-4 ${item.isFavorite ? 'fill-blue-600 text-blue-600' : ''}`} />
-                  </button>
-                  {item.type === 'Video Lectures' ? (
-                    <Video className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                  ) : (
-                    <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                  )}
-                  <span>{item.title}</span>
-                </td>
-                <td className="px-4 py-3">
-                  <Badge variant="blue">{item.type}</Badge>
-                </td>
-                <td className="px-4 py-3 text-slate-600 dark:text-slate-400">{item.course}</td>
-                <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.size}</td>
-                <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.date}</td>
-                <td className="px-4 py-3 flex items-center gap-2">
-                  <Button variant="secondary" size="sm" icon={Eye} onClick={() => setSelectedDoc(item)}>
-                    Preview
-                  </Button>
-                  <Button variant="primary" size="sm" icon={Download} onClick={() => handleDownload(item)}>
-                    Download
-                  </Button>
-                  <Button variant="secondary" size="sm" icon={Trash2} onClick={() => handleDeleteResource(item)} title="Delete resource">
-                    Delete
-                  </Button>
                 </td>
               </tr>
-            ))
-          )}
-        </Table>
-      </Card>
+            ) : (
+              filteredResources.map((item) => (
+                <tr key={item.id} className="hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors">
+                  <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white flex items-center gap-2.5">
+                    <button onClick={() => handleToggleFavorite(item.id)} className="text-slate-400 hover:text-blue-600">
+                      <Star className={`w-4 h-4 ${item.isFavorite ? 'fill-blue-600 text-blue-600' : ''}`} />
+                    </button>
+                    {item.type === 'Video Lectures' ? (
+                      <Video className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    ) : (
+                      <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    )}
+                    <span>{item.title}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <Badge variant="blue">{item.type}</Badge>
+                  </td>
+                  <td className="px-4 py-3 text-slate-600 dark:text-slate-400">{item.course}</td>
+                  <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.size}</td>
+                  <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">{item.date}</td>
+                  <td className="px-4 py-3 flex items-center gap-2">
+                    <Button variant="secondary" size="sm" icon={Eye} onClick={() => setSelectedDoc(item)}>
+                      Preview
+                    </Button>
+                    <Button variant="primary" size="sm" icon={Download} onClick={() => handleDownload(item)}>
+                      Download
+                    </Button>
+                    <Button variant="secondary" size="sm" icon={Trash2} onClick={() => handleDeleteResource(item)} title="Delete resource">
+                      Delete
+                    </Button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </Table>
+        </Card>
+      )}
+
+      {/* freeCodeCamp.org Computer Engineering Video Lectures */}
+      {showVideoLecturesSection && (
+        <Card
+          title="Video Lectures — freeCodeCamp.org"
+          subtitle={`Computer Engineering playlists & full courses (${filteredVideoLectures.length} lectures)`}
+          action={
+            <a
+              href={FREECODECAMP_CHANNEL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              <span>freeCodeCamp.org Playlists</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          }
+        >
+          <div className="space-y-4">
+            {/* Playlist Filter Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {PLAYLIST_CATEGORIES.map((playlist) => (
+                <button
+                  key={playlist}
+                  type="button"
+                  onClick={() => setActivePlaylist(playlist)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                    activePlaylist === playlist
+                      ? 'border border-blue-600 dark:border-blue-500 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30'
+                      : 'border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900'
+                  }`}
+                >
+                  {playlist}
+                </button>
+              ))}
+            </div>
+
+            {filteredVideoLectures.length === 0 ? (
+              <div className="py-10 text-center space-y-2">
+                <Video className="w-8 h-8 text-slate-400 mx-auto" />
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  No matching video lectures found
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Try clearing your search or selecting All Playlists.
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setActivePlaylist('All Playlists');
+                    setSearchQuery('');
+                  }}
+                >
+                  Reset Video Filters
+                </Button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredVideoLectures.map((lecture) => (
+                  <div
+                    key={lecture.id}
+                    className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between hover:border-blue-500/60 transition-colors"
+                  >
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedVideo(lecture)}
+                        className="relative w-full aspect-video bg-slate-900 overflow-hidden block cursor-pointer"
+                      >
+                        <img
+                          src={`https://i.ytimg.com/vi/${lecture.videoId}/hqdefault.jpg`}
+                          alt={lecture.title}
+                          loading="lazy"
+                          className="w-full h-full object-cover opacity-90 group-hover:scale-105 transition-transform duration-300"
+                        />
+                        <div className="absolute inset-0 bg-slate-950/35 group-hover:bg-slate-950/20 transition-colors flex items-center justify-center">
+                          <div className="w-11 h-11 rounded-full bg-blue-600/90 text-white flex items-center justify-center shadow-md">
+                            <PlayCircle className="w-6 h-6" />
+                          </div>
+                        </div>
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-950/80 text-white text-[11px] font-semibold inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {lecture.duration}
+                        </span>
+                      </button>
+
+                      <div className="p-4 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge variant="blue">{lecture.playlist}</Badge>
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {lecture.courseCode}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                          {lecture.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                          {lecture.desc}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        {lecture.channel}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={`https://www.youtube.com/watch?v=${lecture.videoId}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                        >
+                          <span>YouTube</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          icon={PlayCircle}
+                          onClick={() => setSelectedVideo(lecture)}
+                        >
+                          Watch
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {/* YouTube Lecture Player Modal */}
+      {selectedVideo && (
+        <Modal
+          isOpen={!!selectedVideo}
+          onClose={() => setSelectedVideo(null)}
+          title={selectedVideo.title}
+          maxWidth="max-w-3xl"
+        >
+          <div className="space-y-4 text-slate-900 dark:text-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-slate-100 dark:border-slate-800 pb-3">
+              <span>Channel: <strong>{selectedVideo.channel}</strong></span>
+              <span>Playlist: <strong>{selectedVideo.playlist}</strong></span>
+              <span>Course: <strong>{selectedVideo.courseCode}</strong></span>
+              <span>Duration: <strong>{selectedVideo.duration}</strong></span>
+            </div>
+            <div className="w-full aspect-video rounded-lg overflow-hidden bg-black border border-slate-200 dark:border-slate-800">
+              <iframe
+                src={`https://www.youtube.com/embed/${selectedVideo.videoId}?autoplay=1`}
+                title={selectedVideo.title}
+                className="w-full h-full"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {selectedVideo.desc}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="secondary" onClick={() => setSelectedVideo(null)}>Close</Button>
+              <a
+                href={`https://www.youtube.com/watch?v=${selectedVideo.videoId}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-blue-600 text-blue-600 dark:text-blue-400 text-sm font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/40"
+              >
+                <span>Open on YouTube</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {/* Document Preview Modal */}
       {selectedDoc && (
